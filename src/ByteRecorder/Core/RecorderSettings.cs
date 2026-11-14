@@ -27,4 +27,6 @@ public class RecorderSettings
     public Binding StopBinding { get; set; } = Binding.Of(0x7A);  // F11
     public bool MinimizeOnRecord { get; set; } = true;
     public bool BlockDrawKey { get; set; } = true;
+    public bool MicMuted { get; set; }
+    public bool DesktopMuted { get; set; }
 }

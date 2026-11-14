@@ -69,7 +69,7 @@ public sealed class AudioMixer : IDisposable
             short s = (short)(v * 32767f);
             pcm[i * 2] = (byte)(s & 0xff); pcm[i * 2 + 1] = (byte)(s >> 8);
         }
-        PeakDesktop = pa; PeakMic = pb;
+        PeakDesktop = Math.Max(pa, PeakDesktop * 0.94f); PeakMic = Math.Max(pb, PeakMic * 0.94f);
     }
 
     public void Dispose() { Stop(); _loop?.Dispose(); _mic?.Dispose(); }

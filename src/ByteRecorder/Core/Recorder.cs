@@ -60,7 +60,7 @@ public sealed class Recorder : IDisposable
         OutputPath = Path.Combine(_s.OutputFolder, $"ByteRecorder_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4");
 
         _comp = new Compositor(_cap.Device, _cap.Context, _cap.Width, _cap.Height, w, h, _s.Fx);
-        _audio = new AudioMixer(_s.DesktopAudio, _s.MicDeviceId, _s.DesktopGainDb, _s.MicGainDb);
+        _audio = new AudioMixer(_s.DesktopAudio, _s.MicDeviceId, _s.DesktopMuted ? -100 : _s.DesktopGainDb, _s.MicMuted ? -100 : _s.MicGainDb);
         _enc = new MfEncoder(OutputPath, _cap.Device, w, h, _s.Fps, _s.BitrateKbps, _audio.HasAudio);
 
         _hooks = new InputHooks { ZoomBinding = _s.ZoomBinding, DrawBinding = _s.DrawBinding, BlockDrawKey = _s.BlockDrawKey };

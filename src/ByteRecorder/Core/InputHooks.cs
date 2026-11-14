@@ -7,8 +7,8 @@ namespace ByteRecorder.Core;
 public sealed class Binding
 {
     public int[] Keys { get; set; } = Array.Empty<int>();
-    public bool IsEmpty => Keys.Length == 0;
-    public bool HasNonModifier => Keys.Any(k => !InputHooks.IsModifier(k));
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsEmpty => Keys.Length == 0;
+    [System.Text.Json.Serialization.JsonIgnore] public bool HasNonModifier => Keys.Any(k => !InputHooks.IsModifier(k));
 
     public static Binding Of(params int[] keys) => new() { Keys = keys };
 
