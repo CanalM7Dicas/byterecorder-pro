@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
@@ -68,6 +69,7 @@ public sealed class Recorder : IDisposable
         _hooks.Enabled = true;
         _hooks.Start();
 
+        Win32Tuning.Apply();
         _cap.Start();
         _audio.Start();
         _running = true;
@@ -80,9 +82,32 @@ public sealed class Recorder : IDisposable
 
     private void Guard(Action a) { try { a(); } catch (Exception e) { Error = e; _running = false; } }
 
+    // Fila que separa renderizar (rápido, na GPU) de gravar no disco (pode travar num pico do SSD).
+    // O disco pode atrasar até ~poolSize frames sem que a gravação perca nenhum.
+    private BlockingCollection<(int Slot, long Ts)>? _jobs;
+    private ConcurrentQueue<int>? _free;
+    private Thread? _encodeThread;
+
+    private void EncodeLoop(ID3D11Texture2D[] pool, long frameHns)
+    {
+        var mm = Win32Tuning.EnterMultimediaMode("Playback");
+        try
+        {
+            foreach (var (slot, ts) in _jobs!.GetConsumingEnumerable())
+            {
+                _enc!.WriteVideo(pool[slot], ts, frameHns);
+                FramesWritten++;
+                _free!.Enqueue(slot);
+            }
+        }
+        finally { Win32Tuning.LeaveMultimediaMode(mm); }
+    }
+
     private void VideoLoop(int w, int h, MonitorInfo mon)
     {
-        const int poolSize = 8;
+        var mm = Win32Tuning.EnterMultimediaMode("Playback");
+        // ~128 MB de VRAM para o buffer (entre 6 e 16 frames), conforme a resolução
+        int poolSize = Math.Clamp((int)(128L * 1024 * 1024 / ((long)w * h * 4)), 6, 16);
         var pool = new ID3D11Texture2D[poolSize];
         var desc = new Texture2DDescription
         {
@@ -93,8 +118,12 @@ public sealed class Recorder : IDisposable
         for (int i = 0; i < poolSize; i++) pool[i] = _cap!.Device.CreateTexture2D(desc);
 
         long frameHns = 10_000_000L / _s.Fps;
-        long frameIndex = 0; int slot = 0;
+        long frameIndex = 0;
         long lastTicks = MediaTicks();
+        _free = new ConcurrentQueue<int>(Enumerable.Range(0, poolSize));
+        _jobs = new BlockingCollection<(int, long)>(poolSize);
+        _encodeThread = new Thread(() => Guard(() => EncodeLoop(pool, frameHns))) { Name = "encode", Priority = ThreadPriority.AboveNormal, IsBackground = true };
+        _encodeThread.Start();
         while (_running)
         {
             if (_paused) { Thread.Sleep(5); continue; }
@@ -114,6 +143,8 @@ public sealed class Recorder : IDisposable
 
             if (_cap!.CopyLatestTo(_comp!.SourceTexture))
             {
+                // sem buffer livre = o disco/encoder está muito atrasado: pula este frame em vez de travar tudo
+                if (!_free.TryDequeue(out var slot)) { DroppedFrames++; frameIndex++; continue; }
                 long ticks = MediaTicks();
                 double dt = (ticks - lastTicks) / (double)Stopwatch.Frequency;
                 lastTicks = ticks;
@@ -126,16 +157,24 @@ public sealed class Recorder : IDisposable
                 double sinceClick = _hooks!.LeftClickTicks == 0 ? -1 : (Stopwatch.GetTimestamp() - _hooks.LeftClickTicks) / (double)Stopwatch.Frequency;
 
                 _comp.Render(pool[slot], dt, mouse, onScreen, _hooks.LeftHeld, sinceClick);
-                _enc!.WriteVideo(pool[slot], target, frameHns);
-                FramesWritten++;
-                slot = (slot + 1) % poolSize;
+                _jobs.Add((slot, target));
             }
             frameIndex++;
         }
+        // termina de gravar o que já estava na fila antes de liberar as texturas
+        _jobs.CompleteAdding();
+        _encodeThread.Join(8000);
         foreach (var t in pool) t.Dispose();
+        Win32Tuning.LeaveMultimediaMode(mm);
     }
 
     private void AudioLoop()
+    {
+        var mm = Win32Tuning.EnterMultimediaMode("Pro Audio");
+        try { AudioLoopCore(); } finally { Win32Tuning.LeaveMultimediaMode(mm); }
+    }
+
+    private void AudioLoopCore()
     {
         var chunk = new byte[AudioMixer.ChunkFrames * 4];
         long chunkHns = 10_000_000L * AudioMixer.ChunkFrames / MfEncoder.SampleRate;
@@ -156,10 +195,11 @@ public sealed class Recorder : IDisposable
     {
         _running = false;
         if (_hooks != null) { _hooks.Enabled = false; _hooks.DrawModeActive = false; }
-        _videoThread?.Join(2000); _audioThread?.Join(2000);
+        _videoThread?.Join(12000); _audioThread?.Join(2000);
         _clock.Stop();
         _audio?.Stop();
         try { _enc?.Finish(); } catch (Exception e) { Error ??= e; }
+        Win32Tuning.Restore();
         return OutputPath;
     }
 
