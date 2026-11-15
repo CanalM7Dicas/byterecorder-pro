@@ -25,8 +25,8 @@ public sealed class Compositor : IDisposable
     private readonly ID2D1Factory1 _factory;
     private readonly ID2D1Device _d2dDevice;
     private readonly ID2D1DeviceContext _dc;
-    private readonly ID3D11Texture2D _srcTex;
-    private readonly ID2D1Bitmap1 _srcBitmap;
+    private ID3D11Texture2D _srcTex;
+    private ID2D1Bitmap1 _srcBitmap;
     private readonly Dictionary<ID3D11Texture2D, ID2D1Bitmap1> _targets = new();
     private readonly ID2D1RadialGradientBrush _glowBrush;
     private readonly ID2D1SolidColorBrush _white, _black, _ringBrush, _penBrush;
@@ -34,8 +34,12 @@ public sealed class Compositor : IDisposable
     private readonly ID2D1StrokeStyle _round;
     private readonly FxSettings _fx;
 
-    public int SrcW { get; }
-    public int SrcH { get; }
+    public int SrcW { get; private set; }
+    public int SrcH { get; private set; }
+    private readonly ByteRecorder.Core.FitMode _fit;
+    /// <summary>Modo jogo: sem zoom, marcador, sombra nem cursor desenhado (usa só o cursor do jogo).</summary>
+    private volatile bool _game;
+    public bool GameMode { get => _game; set { _game = value; if (value) { _zoomTarget = false; DrawMode = false; lock (_strokes) { _strokes.Clear(); _current = null; } } } }
     public int OutW { get; }
     public int OutH { get; }
 
@@ -52,9 +56,9 @@ public sealed class Compositor : IDisposable
     private bool _wasHeld;
     public bool DrawMode { get; private set; }
 
-    public Compositor(ID3D11Device dev, ID3D11DeviceContext ctx, int srcW, int srcH, int outW, int outH, FxSettings fx)
+    public Compositor(ID3D11Device dev, ID3D11DeviceContext ctx, int srcW, int srcH, int outW, int outH, FxSettings fx, ByteRecorder.Core.FitMode fit)
     {
-        _dev = dev; _ctx = ctx; _fx = fx; SrcW = srcW; SrcH = srcH; OutW = outW; OutH = outH;
+        _dev = dev; _ctx = ctx; _fx = fx; _fit = fit; SrcW = srcW; SrcH = srcH; OutW = outW; OutH = outH;
         _cx = srcW / 2.0; _cy = srcH / 2.0;
 
         _factory = D2D1.D2D1CreateFactory<ID2D1Factory1>(Vortice.Direct2D1.FactoryType.MultiThreaded);
@@ -62,15 +66,7 @@ public sealed class Compositor : IDisposable
         _d2dDevice = _factory.CreateDevice(dxgi);
         _dc = _d2dDevice.CreateDeviceContext(DeviceContextOptions.None);
 
-        _srcTex = dev.CreateTexture2D(new Texture2DDescription
-        {
-            Width = (uint)srcW, Height = (uint)srcH, Format = Format.B8G8R8A8_UNorm, MipLevels = 1, ArraySize = 1,
-            SampleDescription = new SampleDescription(1, 0), Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget
-        });
-        using (var surf = _srcTex.QueryInterface<IDXGISurface>())
-            _srcBitmap = _dc.CreateBitmapFromDxgiSurface(surf, new BitmapProperties1(
-                new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlpha.Premultiplied), 96, 96, BitmapOptions.None));
+        CreateSource(srcW, srcH);
 
         var stops = _dc.CreateGradientStopCollection(new[]
         {
@@ -104,16 +100,40 @@ public sealed class Compositor : IDisposable
         }
     }
 
+    private void CreateSource(int w, int h)
+    {
+        _srcTex = _dev.CreateTexture2D(new Texture2DDescription
+        {
+            Width = (uint)w, Height = (uint)h, Format = Format.B8G8R8A8_UNorm, MipLevels = 1, ArraySize = 1,
+            SampleDescription = new SampleDescription(1, 0), Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget
+        });
+        using var surf = _srcTex.QueryInterface<IDXGISurface>();
+        _srcBitmap = _dc.CreateBitmapFromDxgiSurface(surf, new BitmapProperties1(
+            new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlpha.Premultiplied), 96, 96, BitmapOptions.None));
+        SrcW = w; SrcH = h;
+    }
+
+    /// <summary>A fonte mudou de tamanho (janela redimensionada, jogo trocou a resolução do monitor). Chamar na thread de vídeo.</summary>
+    public void Resize(int w, int h)
+    {
+        if (w == SrcW && h == SrcH) return;
+        _srcBitmap.Dispose(); _srcTex.Dispose();
+        CreateSource(w, h);
+        _cx = w / 2.0; _cy = h / 2.0;
+        lock (_strokes) { _strokes.Clear(); _current = null; }
+    }
+
     // ---------- controles ----------
     public void ToggleZoom()
     {
-        if (!_fx.Zoom) return;
+        if (!_fx.Zoom || _game) return;
         _zoomTarget = !_zoomTarget;
     }
 
     public void ToggleDraw()
     {
-        if (!_fx.Draw) return;
+        if (!_fx.Draw || _game) return;
         DrawMode = !DrawMode;
         if (!DrawMode) { lock (_strokes) { _strokes.Clear(); _current = null; } }
     }
@@ -122,8 +142,9 @@ public sealed class Compositor : IDisposable
 
     // ---------- desenho ----------
     /// <param name="src">textura capturada (cópia)</param>
-    public void Render(ID3D11Texture2D target, double dt, Vector2 mouse, bool mouseOnScreen, bool leftHeld, double secondsSinceClick)
+    public void Render(ID3D11Texture2D target, double dt, Vector2 mouse, bool mouseOnScreen, bool leftHeld, double secondsSinceClick, bool cursorShowing = true)
     {
+        bool game = _game;
         // animação do zoom
         double step = dt / ZoomSeconds;
         if (_zoomTarget) _zp = Math.Min(1, _zp + step); else _zp = Math.Max(0, _zp - step);
@@ -133,11 +154,27 @@ public sealed class Compositor : IDisposable
             if (_zp <= 0.0001 && !_zoomTarget) { _cx = mouse.X; _cy = mouse.Y; }       // câmera parada acompanha o mouse para começar nele
             else { double k = 1 - Math.Exp(-dt / FollowSeconds); _cx += (mouse.X - _cx) * k; _cy += (mouse.Y - _cy) * k; }
         }
-        double cw = SrcW / z, ch = SrcH / z;
-        double left = Math.Clamp(_cx - cw / 2, 0, SrcW - cw), top = Math.Clamp(_cy - ch / 2, 0, SrcH - ch);
+
+        // enquadramento: região da fonte (base) e retângulo de destino na saída
+        double bx = 0, by = 0, bw = SrcW, bh = SrcH;           // parte da fonte visível sem zoom
+        double dx = 0, dy = 0, dw = OutW, dh = OutH;           // onde ela é desenhada
+        double sa = SrcW / (double)SrcH, oa = OutW / (double)OutH;
+        if (_fit == ByteRecorder.Core.FitMode.Fit && Math.Abs(sa - oa) > 0.002)
+        {
+            if (sa > oa) { dh = OutW / sa; dy = (OutH - dh) / 2; } else { dw = OutH * sa; dx = (OutW - dw) / 2; }
+        }
+        else if (_fit == ByteRecorder.Core.FitMode.Crop && Math.Abs(sa - oa) > 0.002)
+        {
+            if (sa > oa) { bw = SrcH * oa; bx = (SrcW - bw) / 2; } else { bh = SrcW / oa; by = (SrcH - bh) / 2; }
+        }
+        double cw = bw / z, ch = bh / z;
+        double ccx = _cx, ccy = _cy;
+        if (_fit == ByteRecorder.Core.FitMode.Crop) { double w = Smoother(_zp); ccx = (bx + bw / 2) + (_cx - (bx + bw / 2)) * w; ccy = (by + bh / 2) + (_cy - (by + bh / 2)) * w; }
+        double left = Math.Clamp(ccx - cw / 2, 0, SrcW - cw), top = Math.Clamp(ccy - ch / 2, 0, SrcH - ch);
+        if (_fit == ByteRecorder.Core.FitMode.Crop && z <= 1.0001) { left = bx; top = by; }
 
         // riscos
-        if (DrawMode && mouseOnScreen)
+        if (DrawMode && mouseOnScreen && !game)
         {
             lock (_strokes)
             {
@@ -164,11 +201,13 @@ public sealed class Compositor : IDisposable
         _dc.BeginDraw();
         _dc.Transform = Matrix3x2.Identity;
         _dc.Clear(new Color4(0, 0, 0, 1));
-        _dc.DrawBitmap(_srcBitmap, new Rect(0, 0, OutW, OutH), 1f, Vortice.Direct2D1.InterpolationMode.Linear,
+        double sx0 = dw / cw, sy0 = dh / ch;
+        var interp = (sx0 < 0.999 || sy0 < 0.999) ? Vortice.Direct2D1.InterpolationMode.HighQualityCubic : Vortice.Direct2D1.InterpolationMode.Linear;
+        _dc.DrawBitmap(_srcBitmap, new Rect((float)dx, (float)dy, (float)dw, (float)dh), 1f, interp,
             new Rect((float)left, (float)top, (float)cw, (float)ch), null);
 
-        float s = (float)(OutW / cw);
-        _dc.Transform = Matrix3x2.CreateScale(s) * Matrix3x2.CreateTranslation((float)(-left * s), (float)(-top * s));
+        float sx = (float)sx0, sy = (float)sy0;
+        _dc.Transform = Matrix3x2.CreateScale(sx, sy) * Matrix3x2.CreateTranslation((float)(dx - left * sx), (float)(dy - top * sy));
 
         lock (_strokes)
         {
@@ -179,7 +218,7 @@ public sealed class Compositor : IDisposable
             }
         }
 
-        if (mouseOnScreen)
+        if (mouseOnScreen && !game && cursorShowing)
         {
             if (_fx.CursorGlow)
             {

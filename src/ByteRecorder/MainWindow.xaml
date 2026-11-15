@@ -51,10 +51,23 @@
             <Border Grid.Column="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="18" Padding="22">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <TextBlock Text="Prévia da captura" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,16"/>
+                    <TextBlock Text="Resumo da gravação" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,16"/>
                     <Border Grid.Row="1" CornerRadius="12" BorderBrush="#34344A" BorderThickness="1" Background="#05050B" ClipToBounds="True">
                         <Grid>
-                            <Image x:Name="PreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="Linear"/>
+                            <StackPanel x:Name="SummaryPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480" Margin="24">
+                                <Border Width="92" Height="92" CornerRadius="46" HorizontalAlignment="Center" Background="#1A1830" BorderBrush="#34344A" BorderThickness="1">
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE7F4;" FontSize="38" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#9B6BFF"/>
+                                </Border>
+                                <TextBlock x:Name="SumTitle" Text="Pronto para gravar" FontSize="26" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,18,0,4"/>
+                                <TextBlock x:Name="SumSource" FontSize="16" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="SumOutput" Style="{StaticResource Muted}" FontSize="14" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="SumAudio" Style="{StaticResource Muted}" FontSize="14" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="SumTools" Style="{StaticResource Muted}" FontSize="14" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                <Rectangle Height="1" Fill="{StaticResource LineBrush}" Margin="0,22,0,16"/>
+                                <TextBlock x:Name="SumKeys" Style="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                <TextBlock Style="{StaticResource Muted}" FontSize="12" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,10,0,0"
+                                           Text="A prévia ao vivo foi retirada de propósito: ela gastava processamento e deixava o PC com sensação de travado."/>
+                            </StackPanel>
                             <!-- sobreposição enquanto grava (a prévia para para poupar recursos) -->
                             <Grid x:Name="RecOverlay" Visibility="Collapsed" Background="#E005050B">
                                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -78,8 +91,8 @@
                         <TextBlock Text="Configuração da gravação" FontSize="22" FontWeight="SemiBold"/>
 
                         <!-- Modos -->
-                        <UniformGrid Columns="3" Margin="0,16,0,0">
-                            <RadioButton x:Name="ModeScreen" Style="{StaticResource ModeTab}" IsChecked="True" GroupName="mode" Margin="0,0,5,0">
+                        <UniformGrid Columns="2" Margin="0,16,0,0">
+                            <RadioButton x:Name="ModeScreen" Style="{StaticResource ModeTab}" IsChecked="True" GroupName="mode" Margin="0,0,5,0" Checked="Mode_Changed">
                                 <StackPanel>
                                     <Grid Width="28" Height="24" HorizontalAlignment="Center">
                                         <Border BorderBrush="White" BorderThickness="1.6" CornerRadius="3" Height="18" VerticalAlignment="Top"/>
@@ -88,7 +101,7 @@
                                     <TextBlock Text="Tela inteira" HorizontalAlignment="Center" Margin="0,6,0,0" FontSize="13"/>
                                 </StackPanel>
                             </RadioButton>
-                            <RadioButton Style="{StaticResource ModeTab}" IsEnabled="False" GroupName="mode" Margin="5,0" ToolTip="Em breve">
+                            <RadioButton x:Name="ModeWindow" Style="{StaticResource ModeTab}" GroupName="mode" Margin="5,0,0,0" Checked="Mode_Changed">
                                 <StackPanel>
                                     <Grid Width="28" Height="24" HorizontalAlignment="Center">
                                         <Border BorderBrush="White" BorderThickness="1.6" CornerRadius="3" Height="18" VerticalAlignment="Top"/>
@@ -97,16 +110,24 @@
                                     <TextBlock Text="Janela" HorizontalAlignment="Center" Margin="0,6,0,0" FontSize="13"/>
                                 </StackPanel>
                             </RadioButton>
-                            <RadioButton Style="{StaticResource ModeTab}" IsEnabled="False" GroupName="mode" Margin="5,0,0,0" ToolTip="Em breve">
-                                <StackPanel>
-                                    <Rectangle Width="26" Height="20" Stroke="White" StrokeThickness="1.6" StrokeDashArray="2.5 2" RadiusX="3" RadiusY="3" HorizontalAlignment="Center"/>
-                                    <TextBlock Text="Área" HorizontalAlignment="Center" Margin="0,10,0,0" FontSize="13"/>
-                                </StackPanel>
-                            </RadioButton>
                         </UniformGrid>
 
-                        <TextBlock Text="Monitor" FontSize="15" FontWeight="SemiBold" Margin="0,18,0,6"/>
-                        <ComboBox x:Name="MonitorBox"/>
+                        <StackPanel x:Name="MonitorPanel">
+                            <TextBlock Text="Monitor" FontSize="15" FontWeight="SemiBold" Margin="0,18,0,6"/>
+                            <ComboBox x:Name="MonitorBox"/>
+                        </StackPanel>
+                        <StackPanel x:Name="WindowPanel" Visibility="Collapsed">
+                            <TextBlock Text="Janela a gravar" FontSize="15" FontWeight="SemiBold" Margin="0,18,0,6"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <ComboBox x:Name="WindowBox"/>
+                                <Button Grid.Column="2" Style="{StaticResource GhostButton}" Padding="12,0" Click="RefreshWindows_Click" ToolTip="Atualizar lista">
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE72C;"/>
+                                </Button>
+                            </Grid>
+                            <TextBlock Style="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                                       Text="Abra o programa ou jogo (em modo janela ou sem bordas) e atualize a lista. Para jogos em tela cheia exclusiva, use Tela inteira."/>
+                        </StackPanel>
 
                         <Grid Margin="0,14,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -115,10 +136,12 @@
                                 <ComboBox x:Name="FpsBox"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2">
-                                <TextBlock Text="Resolução" Style="{StaticResource Muted}" Margin="0,0,0,5"/>
+                                <TextBlock Text="Resolução de saída" Style="{StaticResource Muted}" Margin="0,0,0,5"/>
                                 <ComboBox x:Name="ScaleBox"/>
                             </StackPanel>
                         </Grid>
+                        <TextBlock Text="Se a tela do jogo tiver outra proporção (esticada)" Style="{StaticResource Muted}" Margin="0,12,0,5"/>
+                        <ComboBox x:Name="FitBox"/>
                         <TextBlock Text="Bitrate de vídeo (kbps)" Style="{StaticResource Muted}" Margin="0,12,0,5"/>
                         <TextBox x:Name="BitrateBox" Text="12000"/>
 
@@ -172,14 +195,18 @@
                         </Border>
 
                         <!-- Webcam (futuro) -->
-                        <Border Background="{StaticResource Card2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,12,0,0" Opacity="0.55" ToolTip="Em breve">
-                            <CheckBox IsEnabled="False">
+                        <Border Background="{StaticResource Card2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,12,0,0">
+                            <StackPanel>
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE714;" Margin="0,0,12,0"/>
-                                    <TextBlock Text="Webcam" FontSize="15" VerticalAlignment="Center"/>
-                                    <TextBlock Text="  em breve" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE714;" Margin="0,0,12,0" Opacity="0.7"/>
+                                    <TextBlock Text="Webcam" FontSize="15" VerticalAlignment="Center" Opacity="0.85"/>
+                                    <Border Background="#2B1F55" BorderBrush="#8B3DFF" BorderThickness="1" CornerRadius="9" Padding="9,2" Margin="12,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="EM BREVE" FontSize="10.5" FontWeight="SemiBold" Foreground="#C9A8FF"/>
+                                    </Border>
                                 </StackPanel>
-                            </CheckBox>
+                                <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,8,0,0"
+                                           Text="Em breve: câmera na gravação com janelinha (overlay) que você posiciona onde quiser."/>
+                            </StackPanel>
                         </Border>
 
                         <!-- Ferramentas -->
@@ -280,6 +307,7 @@
 
                         <TextBlock Text="Comportamento" FontSize="15" FontWeight="SemiBold" Margin="0,22,0,4"/>
                         <CheckBox x:Name="MinimizeCheck" Content="Minimizar esta janela ao começar a gravar" IsChecked="True" Margin="0,10,0,0"/>
+                        <CheckBox x:Name="GameCheck" Content="Modo jogo automático: desliga zoom, marcador e sombra do mouse quando um jogo em tela cheia está em foco" IsChecked="True" Margin="0,14,0,0"/>
                         <CheckBox x:Name="CursorCheck" Content="Gravar o cursor do mouse (quando a sombra azul está desligada)" IsChecked="True" Margin="0,14,0,0"/>
 
                         <Button Content="Fechar" Style="{StaticResource PrimaryButton}" Padding="0,12" FontSize="16" Margin="0,26,0,0" Click="CloseSettings_Click"/>

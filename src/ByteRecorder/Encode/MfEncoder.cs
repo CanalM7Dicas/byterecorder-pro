@@ -7,6 +7,7 @@ namespace ByteRecorder.Encode;
 public sealed class MfEncoder : IDisposable
 {
     public bool UsingHardware { get; private set; }
+    public bool Tuned { get; private set; }
     private IMFSinkWriter _writer = null!;
     private IMFDXGIDeviceManager? _dxgiManager;
     private int _videoStream, _audioStream = -1;
@@ -20,18 +21,50 @@ public sealed class MfEncoder : IDisposable
     {
         _device = device; _w = width & ~1; _h = height & ~1; _fps = fps;
         MediaFactory.MFStartup();
-        try { Init(path, videoBitrateKbps, withAudio, audioKbps, hardware: true); UsingHardware = true; }
-        catch
+        // tenta, em ordem: GPU com ajuste de qualidade, GPU simples, CPU com ajuste, CPU simples
+        foreach (var (hw, tuned) in new[] { (true, true), (true, false), (false, true), (false, false) })
         {
-            try { _writer?.Dispose(); } catch { }
-            Init(path, videoBitrateKbps, withAudio, audioKbps, hardware: false);
-            UsingHardware = false;
+            try { Init(path, videoBitrateKbps, withAudio, audioKbps, hw, tuned); UsingHardware = hw; Tuned = tuned; return; }
+            catch
+            {
+                try { _writer?.Dispose(); } catch { }
+                try { _dxgiManager?.Dispose(); _dxgiManager = null; } catch { }
+                if (!hw && !tuned) throw;
+            }
         }
     }
 
-    private void Init(string path, int vKbps, bool withAudio, int aKbps, bool hardware)
+    // chaves do Media Foundation / CodecAPI (valores fixos do Windows)
+    private static readonly Guid KeyEncoderConfig = new("ad91cd04-a7cc-4ac7-99b6-a57b9a4a7c70");
+    private static readonly Guid KeyRateControl = new("1c0608e9-370c-4710-8a58-cb6181c42423");
+    private static readonly Guid KeyMaxBitrate = new("9651eae4-39b9-4ebf-85ef-d7f444ec7465");
+    private static readonly Guid KeyQualityVsSpeed = new("98332df8-03cd-476b-89fa-3f9e442dec9f");
+    private static readonly Guid KeyGop = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
+    private static readonly Guid KeyPrimaries = new("dbfbe4d7-0740-4ee0-8192-850ab0e21935");
+    private static readonly Guid KeyTransfer = new("5fb0fce9-be5c-4935-a811-ec838f8eed93");
+    private static readonly Guid KeyMatrix = new("3e23d450-2c75-4d25-a00e-b91670d12327");
+    private static readonly Guid KeyRange = new("c21b8ee5-b956-4071-8daf-325edf5cab11");
+
+    private static void SetColor(IMFMediaType t)
+    {
+        t.Set(KeyPrimaries, 2u);   // BT.709
+        t.Set(KeyTransfer, 5u);    // 709
+        t.Set(KeyMatrix, 2u);      // BT.709
+        t.Set(KeyRange, 2u);       // 16-235 (padrão de vídeo)
+    }
+
+    private void Init(string path, int vKbps, bool withAudio, int aKbps, bool hardware, bool tuned)
     {
         using var attrs = MediaFactory.MFCreateAttributes(4);
+        using var cfg = MediaFactory.MFCreateAttributes(6);
+        if (tuned)
+        {
+            cfg.Set(KeyRateControl, 1u);                                  // VBR limitado: gasta mais bits quando a cena mexe
+            cfg.Set(KeyMaxBitrate, (uint)(vKbps * 1000L * 3 / 2));
+            cfg.Set(KeyQualityVsSpeed, 100u);                             // melhor qualidade
+            cfg.Set(KeyGop, (uint)(_fps * 2));
+            attrs.Set(KeyEncoderConfig, cfg);
+        }
         attrs.Set(SinkWriterAttributeKeys.ReadwriteEnableHardwareTransforms, hardware ? 1u : 0u);
         attrs.Set(SinkWriterAttributeKeys.DisableThrottling, 1u);
         if (hardware)
@@ -51,6 +84,7 @@ public sealed class MfEncoder : IDisposable
         vOut.Set(MediaTypeAttributeKeys.FrameSize, Pack(_w, _h));
         vOut.Set(MediaTypeAttributeKeys.FrameRate, Pack(_fps, 1));
         vOut.Set(MediaTypeAttributeKeys.PixelAspectRatio, Pack(1, 1));
+        SetColor(vOut);
         _videoStream = _writer.AddStream(vOut);
 
         using var vIn = MediaFactory.MFCreateMediaType();
@@ -60,6 +94,7 @@ public sealed class MfEncoder : IDisposable
         vIn.Set(MediaTypeAttributeKeys.FrameSize, Pack(_w, _h));
         vIn.Set(MediaTypeAttributeKeys.FrameRate, Pack(_fps, 1));
         vIn.Set(MediaTypeAttributeKeys.PixelAspectRatio, Pack(1, 1));
+        SetColor(vIn);
         _writer.SetInputMediaType(_videoStream, vIn, null);
 
         if (withAudio)

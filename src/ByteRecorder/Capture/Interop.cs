@@ -34,7 +34,10 @@ internal static class Interop
     private static readonly Guid GraphicsCaptureItemGuid = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     private static readonly Guid Texture2DGuid = new("6f15aaf2-c208-4e45-b25c-3c9ffa6d3b0c");
 
-    public static GraphicsCaptureItem CreateItemForMonitor(IntPtr hmon)
+    public static GraphicsCaptureItem CreateItemForMonitor(IntPtr hmon) => CreateItem(hmon, true);
+    public static GraphicsCaptureItem CreateItemForWindow(IntPtr hwnd) => CreateItem(hwnd, false);
+
+    private static GraphicsCaptureItem CreateItem(IntPtr handle, bool monitor)
     {
         var factoryIid = typeof(IGraphicsCaptureItemInterop).GUID;
         const string cls = "Windows.Graphics.Capture.GraphicsCaptureItem";
@@ -44,7 +47,7 @@ internal static class Interop
         finally { WindowsDeleteString(hs); }
         var interop = (IGraphicsCaptureItemInterop)Marshal.GetObjectForIUnknown(fptr);
         var iid = GraphicsCaptureItemGuid;
-        var ptr = interop.CreateForMonitor(hmon, ref iid);
+        var ptr = monitor ? interop.CreateForMonitor(handle, ref iid) : interop.CreateForWindow(handle, ref iid);
         try { return MarshalInterface<GraphicsCaptureItem>.FromAbi(ptr); }
         finally { Marshal.Release(ptr); }
     }

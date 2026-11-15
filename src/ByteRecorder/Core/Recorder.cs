@@ -17,6 +17,34 @@ public sealed class Recorder : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT p);
+    [StructLayout(LayoutKind.Sequential)] private struct CURSORINFO { public int cbSize, flags; public IntPtr hCursor; public POINT pt; }
+    [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO ci);
+    [StructLayout(LayoutKind.Sequential)] private struct RC { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] private struct MINFO { public int size; public RC mon, work; public uint flags; }
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RC r);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int idx);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr m, ref MINFO mi);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int max);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+    /// <summary>Um jogo (ou qualquer app em tela cheia sem borda) está em foco?</summary>
+    private static bool ForegroundIsFullscreen()
+    {
+        var h = GetForegroundWindow();
+        if (h == IntPtr.Zero) return false;
+        GetWindowThreadProcessId(h, out var pid);
+        if (pid == (uint)Environment.ProcessId) return false;
+        if ((GetWindowLong(h, -16) & 0xC00000) == 0xC00000) return false;       // tem barra de título = janela normal
+        var sb = new System.Text.StringBuilder(64); GetClassName(h, sb, 64);
+        var cls = sb.ToString();
+        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "XamlExplorerHostIslandWindow") return false;
+        if (!GetWindowRect(h, out var r)) return false;
+        var mi = new MINFO { size = Marshal.SizeOf<MINFO>() };
+        if (!GetMonitorInfo(MonitorFromWindow(h, 2), ref mi)) return false;
+        return r.L <= mi.mon.L && r.T <= mi.mon.T && r.R >= mi.mon.R && r.B >= mi.mon.B;
+    }
 
     private readonly RecorderSettings _s;
     private ScreenCapture? _cap;
@@ -29,6 +57,7 @@ public sealed class Recorder : IDisposable
     private readonly Stopwatch _clock = new();
     public string? OutputPath { get; private set; }
     public bool UsingHardware => _enc?.UsingHardware ?? false;
+    public bool Tuned => _enc?.Tuned ?? false;
     public TimeSpan Elapsed => TimeSpan.FromSeconds(MediaTicks() / (double)Stopwatch.Frequency);
     public bool IsPaused => _paused;
     private volatile bool _paused; private long _pausedTicks, _pauseStart;
@@ -42,24 +71,41 @@ public sealed class Recorder : IDisposable
     public string CapInfo => $"arrived={_cap?.Arrived} copied={_cap?.Copied} {_cap?.Info}";
     public bool ZoomOn => _comp?.ZoomOn ?? false;
     public bool DrawMode => _comp?.DrawMode ?? false;
+    public bool GameMode => _comp?.GameMode ?? false;
+    public bool SourceClosed => _cap?.Closed ?? false;
+    public string SourceSize => _cap == null ? "" : $"{_cap.Width}x{_cap.Height}";
+    public int OutWidth { get; private set; }
+    public int OutHeight { get; private set; }
     /// <summary>Também permite acionar os efeitos sem teclado (modo --test).</summary>
     public void ToggleZoom() => _comp?.ToggleZoom();
     public void ToggleDraw() { _comp?.ToggleDraw(); if (_hooks != null) _hooks.DrawModeActive = _comp?.DrawMode ?? false; }
 
-    public Recorder(RecorderSettings s) { _s = s; }
+    private readonly IntPtr _windowHandle;
+    public Recorder(RecorderSettings s, IntPtr windowHandle = default) { _s = s; _windowHandle = windowHandle; }
 
     public void Start()
     {
-        var mons = Monitors.List();
-        var mon = mons[Math.Clamp(_s.MonitorIndex, 0, mons.Count - 1)];
-        // com o cursor customizado (sombra azul) desligamos o cursor original da captura para não duplicar
-        _cap = new ScreenCapture(mon, _s.CaptureCursor && !_s.Fx.CursorGlow);
-        int w = (int)(_cap.Width * _s.Scale) & ~1, h = (int)(_cap.Height * _s.Scale) & ~1;
+        bool cursorOnCapture;
+        if (_s.Mode == 1 && _windowHandle != IntPtr.Zero)
+        {
+            _cap = ScreenCapture.ForWindow(_windowHandle, _s.CaptureCursor && !_s.Fx.CursorGlow);
+        }
+        else
+        {
+            var mons = Monitors.List();
+            var mon = mons[Math.Clamp(_s.MonitorIndex, 0, mons.Count - 1)];
+            // com o cursor customizado (sombra azul) desligamos o cursor original da captura para não duplicar
+            _cap = ScreenCapture.ForMonitor(mon, _s.CaptureCursor && !_s.Fx.CursorGlow);
+        }
+        cursorOnCapture = _s.CaptureCursor && !_s.Fx.CursorGlow;
+        int w = _cap.Width, h = _cap.Height;
+        if (_s.OutputHeight > 0 && _s.OutputHeight < h) { w = (int)Math.Round((double)w * _s.OutputHeight / h); h = _s.OutputHeight; }
+        w &= ~1; h &= ~1; OutWidth = w; OutHeight = h;
 
         Directory.CreateDirectory(_s.OutputFolder);
         OutputPath = Path.Combine(_s.OutputFolder, $"ByteRecorder_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4");
 
-        _comp = new Compositor(_cap.Device, _cap.Context, _cap.Width, _cap.Height, w, h, _s.Fx);
+        _comp = new Compositor(_cap.Device, _cap.Context, _cap.Width, _cap.Height, w, h, _s.Fx, _s.Fit);
         _audio = new AudioMixer(_s.DesktopAudio, _s.MicDeviceId, _s.DesktopMuted ? -100 : _s.DesktopGainDb, _s.MicMuted ? -100 : _s.MicGainDb);
         _enc = new MfEncoder(OutputPath, _cap.Device, w, h, _s.Fps, _s.BitrateKbps, _audio.HasAudio);
 
@@ -74,7 +120,7 @@ public sealed class Recorder : IDisposable
         _audio.Start();
         _running = true;
         _clock.Start();
-        _videoThread = new Thread(() => Guard(() => VideoLoop(w, h, mon))) { Name = "video", Priority = ThreadPriority.AboveNormal, IsBackground = true };
+        _videoThread = new Thread(() => Guard(() => VideoLoop(w, h, cursorOnCapture))) { Name = "video", Priority = ThreadPriority.AboveNormal, IsBackground = true };
         _audioThread = new Thread(() => Guard(AudioLoop)) { Name = "audio", Priority = ThreadPriority.Highest, IsBackground = true };
         _videoThread.Start();
         if (_audio.HasAudio) _audioThread.Start();
@@ -103,7 +149,7 @@ public sealed class Recorder : IDisposable
         finally { Win32Tuning.LeaveMultimediaMode(mm); }
     }
 
-    private void VideoLoop(int w, int h, MonitorInfo mon)
+    private void VideoLoop(int w, int h, bool cursorOnCapture)
     {
         var mm = Win32Tuning.EnterMultimediaMode("Playback");
         // ~128 MB de VRAM para o buffer (entre 6 e 16 frames), conforme a resolução
@@ -119,7 +165,7 @@ public sealed class Recorder : IDisposable
 
         long frameHns = 10_000_000L / _s.Fps;
         long frameIndex = 0;
-        long lastTicks = MediaTicks();
+        long lastTicks = MediaTicks(), lastGameCheck = 0;
         _free = new ConcurrentQueue<int>(Enumerable.Range(0, poolSize));
         _jobs = new BlockingCollection<(int, long)>(poolSize);
         _encodeThread = new Thread(() => Guard(() => EncodeLoop(pool, frameHns))) { Name = "encode", Priority = ThreadPriority.AboveNormal, IsBackground = true };
@@ -141,7 +187,22 @@ public sealed class Recorder : IDisposable
             long behind = (now - target) / frameHns;
             if (behind > 3) { DroppedFrames += behind; frameIndex += behind; target = frameIndex * frameHns; }
 
-            if (_cap!.CopyLatestTo(_comp!.SourceTexture))
+            // a fonte pode ter mudado de tamanho (janela redimensionada, jogo mudou a resolução): acompanha
+            if (_cap!.Width != _comp!.SrcW || _cap.Height != _comp.SrcH) _comp.Resize(_cap.Width, _cap.Height);
+            // modo jogo: confere ~4x por segundo
+            if (_s.AutoGameMode && Stopwatch.GetTimestamp() - lastGameCheck > Stopwatch.Frequency / 4)
+            {
+                lastGameCheck = Stopwatch.GetTimestamp();
+                bool g = ForegroundIsFullscreen();
+                if (g != _comp.GameMode)
+                {
+                    _comp.GameMode = g;
+                    if (_hooks != null) { _hooks.Enabled = !g; if (g) _hooks.DrawModeActive = false; }
+                    // em jogo, deixa o cursor do sistema (se o jogo mostrar) ir no vídeo; fora dele só a sombra azul
+                    _cap.SetCursorCapture(g ? _s.CaptureCursor : cursorOnCapture);
+                }
+            }
+            if (_cap.CopyLatestTo(_comp.SourceTexture, _comp.SrcW, _comp.SrcH))
             {
                 // sem buffer livre = o disco/encoder está muito atrasado: pula este frame em vez de travar tudo
                 if (!_free.TryDequeue(out var slot)) { DroppedFrames++; frameIndex++; continue; }
@@ -150,13 +211,19 @@ public sealed class Recorder : IDisposable
                 lastTicks = ticks;
 
                 GetCursorPos(out var p);
-                float mx = p.X - mon.Left, my = p.Y - mon.Top;
-                bool onScreen = mx >= 0 && my >= 0 && mx < mon.Width && my < mon.Height;
-                // o monitor pode ter outra escala do que a captura em pixels; usa a proporção
-                var mouse = new Vector2(mx * _cap.Width / (float)mon.Width, my * _cap.Height / (float)mon.Height);
+                bool onScreen = false; Vector2 mouse = default;
+                if (_cap.GetScreenRect(out int rl, out int rt, out int rw, out int rh))
+                {
+                    float mx = p.X - rl, my = p.Y - rt;
+                    onScreen = mx >= 0 && my >= 0 && mx < rw && my < rh;
+                    // a fonte pode ter outra escala do que a área na tela; usa a proporção
+                    mouse = new Vector2(mx * _cap.Width / (float)rw, my * _cap.Height / (float)rh);
+                }
+                var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+                bool showing = !GetCursorInfo(ref ci) || (ci.flags & 1) != 0;   // jogo que esconde o cursor = sem sombra
                 double sinceClick = _hooks!.LeftClickTicks == 0 ? -1 : (Stopwatch.GetTimestamp() - _hooks.LeftClickTicks) / (double)Stopwatch.Frequency;
 
-                _comp.Render(pool[slot], dt, mouse, onScreen, _hooks.LeftHeld, sinceClick);
+                _comp.Render(pool[slot], dt, mouse, onScreen, _hooks.LeftHeld, sinceClick, showing);
                 _jobs.Add((slot, target));
             }
             frameIndex++;

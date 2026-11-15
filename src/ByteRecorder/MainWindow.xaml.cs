@@ -1,12 +1,9 @@
 ﻿using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ByteRecorder.Capture;
 using ByteRecorder.Core;
@@ -16,14 +13,13 @@ namespace ByteRecorder;
 
 public partial class MainWindow : Window
 {
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr h);
-
     private readonly RecorderSettings _s = SettingsStore.Load();
     private Recorder? _rec;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(50) };
-    private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly List<(string? Id, string Name)> _mics = new();
     private List<MonitorInfo> _monitors = new();
+    private List<WindowInfo> _windows = new();
+    private static readonly int[] Heights = { 0, 1440, 1080, 720, 480 };
     private InputHooks? _capHooks, _appHooks;
     private bool _loading = true;
     private float _meterMic, _meterDesk;
@@ -34,7 +30,8 @@ public partial class MainWindow : Window
         _monitors = Monitors.List();
         foreach (var m in _monitors) MonitorBox.Items.Add(m);
         foreach (var f in new[] { 24, 30, 60, 120 }) FpsBox.Items.Add(f + " fps");
-        foreach (var sc in new[] { "Nativa (100%)", "75%", "50% (PC fraco)" }) ScaleBox.Items.Add(sc);
+        foreach (var sc in new[] { "Nativa da tela", "1440p (2K)", "1080p (Full HD)", "720p (HD)", "480p (PC fraco)" }) ScaleBox.Items.Add(sc);
+        foreach (var f in new[] { "Esticar para preencher (recomendado)", "Manter proporção (barras pretas)", "Cortar as bordas" }) FitBox.Items.Add(f);
 
         _mics.Add((null, "Sem microfone"));
         _mics.Add(("default", "Microfone padrão"));
@@ -46,8 +43,10 @@ public partial class MainWindow : Window
         catch { }
         foreach (var m in _mics) MicBox.Items.Add(m.Name);
 
+        RefreshWindows();
         ApplySettingsToUi();
         _loading = false;
+        UpdateModeUi();
 
         DeskSlider.ValueChanged += (_, _) => { DeskLabel.Text = $"{DeskSlider.Value:0} dB"; ApplyLiveGain(); };
         MicSlider.ValueChanged += (_, _) => { MicLabel.Text = $"{MicSlider.Value:0} dB"; ApplyLiveGain(); };
@@ -56,8 +55,12 @@ public partial class MainWindow : Window
         ZoomLevelLabel.Text = $"Nível {ZoomSlider.Value:0.0#}x";
 
         _timer.Tick += (_, _) => Tick();
-        _previewTimer.Tick += (_, _) => UpdatePreview();
-        _previewTimer.Start(); UpdatePreview();
+        UpdateSummary();
+        foreach (var cb in new System.Windows.Controls.Primitives.Selector[] { MonitorBox, FpsBox, ScaleBox, FitBox, MicBox, WindowBox })
+            cb.SelectionChanged += (_, _) => UpdateSummary();
+        WindowBox.DropDownOpened += (_, _) => RefreshWindows();
+        BitrateBox.TextChanged += (_, _) => UpdateSummary();
+        foreach (var ck in new[] { GlowCheck, RingCheck, ZoomCheck, DrawCheck, GameCheck }) ck.Click += (_, _) => UpdateSummary();
 
         _appHooks = new InputHooks { Enabled = true };
         RebuildHotkeys();
@@ -81,7 +84,11 @@ public partial class MainWindow : Window
     {
         MonitorBox.SelectedIndex = Math.Clamp(_s.MonitorIndex, 0, _monitors.Count - 1);
         var fi = Array.IndexOf(new[] { 24, 30, 60, 120 }, _s.Fps); FpsBox.SelectedIndex = fi < 0 ? 2 : fi;
-        ScaleBox.SelectedIndex = _s.Scale >= 0.99 ? 0 : _s.Scale >= 0.7 ? 1 : 2;
+        var hi = Array.IndexOf(Heights, _s.OutputHeight); ScaleBox.SelectedIndex = hi < 0 ? 0 : hi;
+        FitBox.SelectedIndex = (int)_s.Fit;
+        (_s.Mode == 1 ? ModeWindow : ModeScreen).IsChecked = true;
+        GameCheck.IsChecked = _s.AutoGameMode;
+        if (_s.WindowTitle != null) { var wi = _windows.FindIndex(w => w.Title == _s.WindowTitle); if (wi >= 0) WindowBox.SelectedIndex = wi; }
         BitrateBox.Text = _s.BitrateKbps.ToString();
         var mi = _mics.FindIndex(m => m.Id == _s.MicDeviceId); MicBox.SelectedIndex = mi < 0 ? 1 : mi;
         MicSlider.Value = Math.Clamp(_s.MicGainDb, -40, 12); DeskSlider.Value = Math.Clamp(_s.DesktopGainDb, -40, 12);
@@ -97,7 +104,11 @@ public partial class MainWindow : Window
     {
         _s.MonitorIndex = Math.Max(0, MonitorBox.SelectedIndex);
         _s.Fps = new[] { 24, 30, 60, 120 }[Math.Max(0, FpsBox.SelectedIndex)];
-        _s.Scale = ScaleBox.SelectedIndex switch { 1 => 0.75, 2 => 0.5, _ => 1.0 };
+        _s.OutputHeight = Heights[Math.Max(0, ScaleBox.SelectedIndex)];
+        _s.Fit = (FitMode)Math.Max(0, FitBox.SelectedIndex);
+        _s.Mode = ModeWindow.IsChecked == true ? 1 : 0;
+        _s.AutoGameMode = GameCheck.IsChecked == true;
+        if (WindowBox.SelectedItem is WindowInfo wsel) _s.WindowTitle = wsel.Title;
         if (int.TryParse(BitrateBox.Text, out var kbps) && kbps >= 500) _s.BitrateKbps = kbps;
         _s.MicDeviceId = _mics[Math.Max(0, MicBox.SelectedIndex)].Id;
         _s.DesktopGainDb = DeskSlider.Value; _s.MicGainDb = MicSlider.Value;
@@ -130,27 +141,63 @@ public partial class MainWindow : Window
         _rec.Audio.SetDesktopGainDb(_s.DesktopMuted ? -100 : DeskSlider.Value);
     }
 
-    // ---------- prévia leve (só quando não está gravando) ----------
-    private void UpdatePreview()
+    // ---------- modo (tela / janela) e resumo ----------
+    private void Mode_Changed(object s, RoutedEventArgs e)
     {
-        if (_rec != null || WindowState == WindowState.Minimized || !IsVisible) return;
-        try
+        if (MonitorPanel == null || WindowPanel == null || _loading) return;
+        UpdateModeUi(); UpdateSummary();
+    }
+
+    private void UpdateModeUi()
+    {
+        bool win = ModeWindow.IsChecked == true;
+        MonitorPanel.Visibility = win ? Visibility.Collapsed : Visibility.Visible;
+        WindowPanel.Visibility = win ? Visibility.Visible : Visibility.Collapsed;
+        if (win) RefreshWindows();
+    }
+
+    private void RefreshWindows_Click(object s, RoutedEventArgs e) => RefreshWindows();
+
+    private void RefreshWindows()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var prev = (WindowBox.SelectedItem as WindowInfo);
+        _windows = WindowList.List(hwnd);
+        WindowBox.Items.Clear();
+        foreach (var w in _windows) WindowBox.Items.Add(w);
+        int i = prev == null ? -1 : _windows.FindIndex(w => w.Handle == prev.Handle);
+        if (i < 0 && prev != null) i = _windows.FindIndex(w => w.Title == prev.Title);
+        if (i >= 0) WindowBox.SelectedIndex = i;
+    }
+
+    private void UpdateSummary()
+    {
+        if (_loading || SumSource == null || _rec != null) return;
+        bool win = ModeWindow.IsChecked == true;
+        string src; int sw = 0, sh = 0;
+        if (win)
+        {
+            if (WindowBox.SelectedItem is WindowInfo w) src = "Janela: " + w.Title; else src = "Nenhuma janela escolhida";
+        }
+        else
         {
             var mon = _monitors[Math.Clamp(MonitorBox.SelectedIndex, 0, _monitors.Count - 1)];
-            int tw = 640, th = Math.Max(1, tw * mon.Height / mon.Width);
-            using var full = new Bitmap(mon.Width, mon.Height);
-            using (var g = Graphics.FromImage(full)) g.CopyFromScreen(mon.Left, mon.Top, 0, 0, full.Size);
-            using var small = new Bitmap(tw, th);
-            using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.Bilinear; g.DrawImage(full, 0, 0, tw, th); }
-            var h = small.GetHbitmap();
-            try
-            {
-                var src = Imaging.CreateBitmapSourceFromHBitmap(h, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                src.Freeze(); PreviewImage.Source = src;
-            }
-            finally { DeleteObject(h); }
+            src = mon.ToString(); sw = mon.Width; sh = mon.Height;
         }
-        catch { }
+        SumSource.Text = src;
+        int oh = Heights[Math.Max(0, ScaleBox.SelectedIndex)];
+        string res = "resolução nativa";
+        if (sh > 0) { int h2 = oh > 0 && oh < sh ? oh : sh; int w2 = (int)Math.Round((double)sw * h2 / sh) & ~1; res = $"{w2}x{h2 & ~1}"; }
+        else if (oh > 0) res = oh + "p";
+        SumOutput.Text = $"Saída: {res}  ·  {new[] { 24, 30, 60, 120 }[Math.Max(0, FpsBox.SelectedIndex)]} fps  ·  {BitrateBox.Text} kbps";
+        SumAudio.Text = "Áudio: sistema" + (MicBox.SelectedIndex > 0 ? " + microfone" : "");
+        var tools = new List<string>();
+        if (GlowCheck.IsChecked == true) tools.Add("sombra do mouse");
+        if (RingCheck.IsChecked == true) tools.Add("anel de clique");
+        if (ZoomCheck.IsChecked == true) tools.Add("zoom");
+        if (DrawCheck.IsChecked == true) tools.Add("marcador");
+        SumTools.Text = "Ferramentas: " + (tools.Count == 0 ? "nenhuma" : string.Join(", ", tools)) + (GameCheck.IsChecked == true ? "  ·  desligam sozinhas em jogos" : "");
+        SumKeys.Text = $"{_s.StartBinding} inicia  ·  {_s.PauseBinding} pausa  ·  {_s.StopBinding} finaliza";
     }
 
     // ---------- atalhos globais ----------
@@ -239,7 +286,13 @@ public partial class MainWindow : Window
         if (!int.TryParse(BitrateBox.Text, out var kbps) || kbps < 500) { StatusText.Text = "Bitrate inválido (mínimo 500 kbps)."; return; }
         ReadUiIntoSettings();
         SettingsStore.Save(_s);
-        try { _rec = new Recorder(_s); _rec.Start(); }
+        IntPtr hwnd = IntPtr.Zero;
+        if (_s.Mode == 1)
+        {
+            if (WindowBox.SelectedItem is not WindowInfo wi) { StatusText.Text = "Escolha uma janela para gravar (ou use Tela inteira)."; return; }
+            hwnd = wi.Handle;
+        }
+        try { _rec = new Recorder(_s, hwnd); _rec.Start(); }
         catch (Exception ex)
         {
             try { _rec?.Dispose(); } catch { }
@@ -264,7 +317,7 @@ public partial class MainWindow : Window
         TimerText.Text = "00:00:00";
         StatusText.Text = err != null ? "Erro durante a gravação: " + err.Message
             : $"Salvo: {Path.GetFileName(path)}  ·  {(hw ? "GPU" : "CPU")}  ·  {dropped} frames pulados";
-        UpdatePreview();
+        UpdateSummary();
     }
 
     private void SetRecordingUi(bool rec)
@@ -276,6 +329,8 @@ public partial class MainWindow : Window
         RecIcon.Fill = rec ? System.Windows.Media.Brushes.White : new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0x3B, 0x4A));
         if (rec) RecIcon.Width = RecIcon.Height = 18; else RecIcon.Width = RecIcon.Height = 22;
         MonitorBox.IsEnabled = FpsBox.IsEnabled = ScaleBox.IsEnabled = BitrateBox.IsEnabled = MicBox.IsEnabled = !rec;
+        WindowBox.IsEnabled = FitBox.IsEnabled = ModeScreen.IsEnabled = ModeWindow.IsEnabled = !rec;
+        SummaryPanel.Visibility = rec ? Visibility.Collapsed : Visibility.Visible;
         GlowCheck.IsEnabled = RingCheck.IsEnabled = ZoomCheck.IsEnabled = ZoomSlider.IsEnabled = DrawCheck.IsEnabled = BlockCheck.IsEnabled = !rec;
         ZoomKeyButton.IsEnabled = DrawKeyButton.IsEnabled = !rec;
     }
@@ -291,12 +346,13 @@ public partial class MainWindow : Window
     {
         if (_rec == null) return;
         if (_rec.Error != null) { StopRecording(); return; }
+        if (_rec.SourceClosed) { StopRecording(); StatusText.Text = "A janela gravada foi fechada. " + StatusText.Text; return; }
         var t = _rec.Elapsed;
         TimerText.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
         RecState.Text = _rec.IsPaused ? "Pausado" : "Gravando";
         RecDot.Opacity = _rec.IsPaused ? 0.35 : (t.Milliseconds < 500 ? 1 : 0.45);
-        RecBadges.Text = string.Join("   ", new[] { _rec.ZoomOn ? "Zoom ligado" : null, _rec.DrawMode ? "Marcador ligado" : null }.Where(x => x != null));
-        RecEngine.Text = $"{(_rec.UsingHardware ? "Encoder da placa de vídeo (GPU)" : "Encoder por software (CPU)")}  ·  {_rec.DroppedFrames} frames pulados";
+        RecBadges.Text = string.Join("   ", new[] { _rec.GameMode ? "Modo jogo: ferramentas desligadas" : null, _rec.ZoomOn ? "Zoom ligado" : null, _rec.DrawMode ? "Marcador ligado" : null }.Where(x => x != null));
+        RecEngine.Text = $"{(_rec.UsingHardware ? "Encoder da placa de vídeo (GPU)" : "Encoder por software (CPU)")}  ·  {_rec.DroppedFrames} frames pulados  ·  {_rec.OutWidth}x{_rec.OutHeight}";
         StatusText.Text = _rec.IsPaused ? "Pausado — aperte o atalho de pausa para continuar." : "Gravando…";
         if (_rec.Audio != null)
         {

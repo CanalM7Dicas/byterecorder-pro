@@ -106,12 +106,15 @@ public sealed class InputHooks : IDisposable
             KeyCaptured?.Invoke(vk, down);
             swallow = true; // não deixa a tecla vazar para outros programas durante a captura
         }
-        else if (Enabled)
+        else
         {
-            if (down) _down.Add(vk); else if (up) _down.Remove(vk);
+            if (down) _down.Add(vk); else if (up) _down.Remove(vk);   // mantém o estado mesmo desligado (modo jogo)
+            if (Enabled)
+            {
             swallow |= Process(ZoomBinding, vk, down, up, ZoomToggle, false);
             swallow |= Process(DrawBinding, vk, down, up, DrawToggle, BlockDrawKey);
             foreach (var ex in Extra) swallow |= Process(ex.Binding, vk, down, up, ex.Fire, true);
+            }
         }
         return swallow ? (IntPtr)1 : CallNextHookEx(_kbHook, code, wParam, lParam);
     }
