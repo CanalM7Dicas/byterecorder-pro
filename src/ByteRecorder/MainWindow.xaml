@@ -307,6 +307,7 @@
 
                         <TextBlock Text="Comportamento" FontSize="15" FontWeight="SemiBold" Margin="0,22,0,4"/>
                         <CheckBox x:Name="MinimizeCheck" Content="Minimizar esta janela ao começar a gravar" IsChecked="True" Margin="0,10,0,0"/>
+                        <CheckBox x:Name="BadgeCheck" Content="Mostrar aviso na tela quando zoom ou marcador estiver ligado (não aparece no vídeo)" IsChecked="True" Margin="0,14,0,0"/>
                         <CheckBox x:Name="GameCheck" Content="Modo jogo automático: desliga zoom, marcador e sombra do mouse quando um jogo em tela cheia está em foco" IsChecked="True" Margin="0,14,0,0"/>
                         <CheckBox x:Name="CursorCheck" Content="Gravar o cursor do mouse (quando a sombra azul está desligada)" IsChecked="True" Margin="0,14,0,0"/>
 

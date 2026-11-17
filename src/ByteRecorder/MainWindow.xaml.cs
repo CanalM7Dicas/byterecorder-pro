@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly List<(string? Id, string Name)> _mics = new();
     private List<MonitorInfo> _monitors = new();
     private List<WindowInfo> _windows = new();
+    private ToolOverlay? _overlay;
     private static readonly int[] Heights = { 0, 1440, 1080, 720, 480 };
     private InputHooks? _capHooks, _appHooks;
     private bool _loading = true;
@@ -75,7 +76,7 @@ public partial class MainWindow : Window
         Closing += (_, _) =>
         {
             try { ReadUiIntoSettings(); SettingsStore.Save(_s); } catch { }
-            try { _rec?.Stop(); _rec?.Dispose(); _appHooks?.Dispose(); _capHooks?.Dispose(); } catch { }
+            try { _overlay?.Close(); _rec?.Stop(); _rec?.Dispose(); _appHooks?.Dispose(); _capHooks?.Dispose(); } catch { }
         };
     }
 
@@ -87,7 +88,7 @@ public partial class MainWindow : Window
         var hi = Array.IndexOf(Heights, _s.OutputHeight); ScaleBox.SelectedIndex = hi < 0 ? 0 : hi;
         FitBox.SelectedIndex = (int)_s.Fit;
         (_s.Mode == 1 ? ModeWindow : ModeScreen).IsChecked = true;
-        GameCheck.IsChecked = _s.AutoGameMode;
+        GameCheck.IsChecked = _s.AutoGameMode; BadgeCheck.IsChecked = _s.ShowToolBadge;
         if (_s.WindowTitle != null) { var wi = _windows.FindIndex(w => w.Title == _s.WindowTitle); if (wi >= 0) WindowBox.SelectedIndex = wi; }
         BitrateBox.Text = _s.BitrateKbps.ToString();
         var mi = _mics.FindIndex(m => m.Id == _s.MicDeviceId); MicBox.SelectedIndex = mi < 0 ? 1 : mi;
@@ -107,7 +108,7 @@ public partial class MainWindow : Window
         _s.OutputHeight = Heights[Math.Max(0, ScaleBox.SelectedIndex)];
         _s.Fit = (FitMode)Math.Max(0, FitBox.SelectedIndex);
         _s.Mode = ModeWindow.IsChecked == true ? 1 : 0;
-        _s.AutoGameMode = GameCheck.IsChecked == true;
+        _s.AutoGameMode = GameCheck.IsChecked == true; _s.ShowToolBadge = BadgeCheck.IsChecked == true;
         if (WindowBox.SelectedItem is WindowInfo wsel) _s.WindowTitle = wsel.Title;
         if (int.TryParse(BitrateBox.Text, out var kbps) && kbps >= 500) _s.BitrateKbps = kbps;
         _s.MicDeviceId = _mics[Math.Max(0, MicBox.SelectedIndex)].Id;
@@ -299,6 +300,11 @@ public partial class MainWindow : Window
             _rec = null; StatusText.Text = "Erro ao iniciar: " + ex.Message; return;
         }
         SetRecordingUi(true);
+        if (_s.ShowToolBadge)
+        {
+            var om = _s.Mode == 1 ? _monitors[0] : _monitors[Math.Clamp(_s.MonitorIndex, 0, _monitors.Count - 1)];
+            _overlay = new ToolOverlay(om.Left, om.Top, om.Width);
+        }
         if (_s.MinimizeOnRecord) WindowState = WindowState.Minimized;
         _timer.Start();
     }
@@ -306,6 +312,7 @@ public partial class MainWindow : Window
     private void StopRecording()
     {
         _timer.Stop();
+        try { _overlay?.Close(); } catch { } _overlay = null;
         var r = _rec!; _rec = null;
         var path = r.Stop();
         var err = r.Error; var dropped = r.DroppedFrames; var hw = r.UsingHardware;
@@ -347,6 +354,7 @@ public partial class MainWindow : Window
         if (_rec == null) return;
         if (_rec.Error != null) { StopRecording(); return; }
         if (_rec.SourceClosed) { StopRecording(); StatusText.Text = "A janela gravada foi fechada. " + StatusText.Text; return; }
+        _overlay?.SetState(_rec.ZoomOn && !_rec.GameMode, _rec.DrawMode && !_rec.GameMode);
         var t = _rec.Elapsed;
         TimerText.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
         RecState.Text = _rec.IsPaused ? "Pausado" : "Gravando";

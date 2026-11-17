@@ -19,6 +19,8 @@ public class RecorderSettings
     public FitMode Fit { get; set; } = FitMode.Stretch;
     /// <summary>Desliga ferramentas e sombra do mouse sozinho quando um jogo/tela cheia está em foco.</summary>
     public bool AutoGameMode { get; set; } = true;
+    /// <summary>Selo na tela (fora da gravação) quando zoom ou marcador está ligado.</summary>
+    public bool ShowToolBadge { get; set; } = true;
     public bool CaptureCursor { get; set; } = true;
     public bool DesktopAudio { get; set; } = true;
     public string? MicDeviceId { get; set; } = "default"; // null = sem microfone
