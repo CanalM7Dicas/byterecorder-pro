@@ -27,10 +27,6 @@ public partial class App : Application
             {
                 using var r = new Recorder(s);
                 r.Start(); SetCursorPos(1100, 420);
-                if (Environment.GetEnvironmentVariable("BR_OVERLAY") == "1")
-                {
-                    var th = new Thread(() => { var o = new ToolOverlay(0, 0, 1920); o.SetState(true, true); System.Windows.Threading.Dispatcher.Run(); }); th.SetApartmentState(ApartmentState.STA); th.IsBackground = true; th.Start();
-                }
                 Thread.Sleep(2000); r.Pause(); Thread.Sleep(1500); r.Resume(); r.ToggleZoom(); Thread.Sleep(2500); r.ToggleZoom(); Thread.Sleep(500); r.ToggleDraw(); mouse_event(2,0,0,0,0); for (int k = 0; k < 30; k++) { SetCursorPos(1500 + k * 7, 300 + k * 2); Thread.Sleep(20); } mouse_event(4,0,0,0,0); Thread.Sleep(1200);
                 var path = r.Stop();
                 File.WriteAllLines(log, new[] { "ok", "file=" + path, "hardware=" + r.UsingHardware, "tuned=" + r.Tuned, "out=" + r.OutWidth + "x" + r.OutHeight, "frames=" + r.FramesWritten, "dropped=" + r.DroppedFrames, "cap=" + r.CapInfo, "error=" + r.Error });

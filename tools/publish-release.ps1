@@ -1,5 +1,5 @@
-param(
-    [string]$Tag = "v0.2.0",
+﻿param(
+    [string]$Tag = "v0.3.0",
     [string]$Repo = "CanalM7Dicas/byterecorder-pro",
     [string]$Exe = "$PSScriptRoot\..\dist\ByteRecorder.exe"
 )
@@ -14,7 +14,7 @@ $h = @{ Authorization = "Bearer $tok"; Accept = "application/vnd.github+json"; "
 $sha = (git -C "$PSScriptRoot\.." rev-parse HEAD).Trim()
 $body = @{
     tag_name = $Tag; target_commitish = $sha; name = "ByteRecorder $Tag"
-    body = "Gravador de tela portátil para Windows 10/11. Baixe o ByteRecorder.exe e execute, sem instalar.`n`n- Captura de tela inteira e de janela`n- Modo jogo automático`n- Enquadramento para telas esticadas`n- Zoom, sombra do mouse e marcador`n- Atalhos F9 / F10 / F11"
+    body = "Gravador de tela portátil para Windows 10/11. Baixe o ByteRecorder.exe e execute, sem instalar.`n`n- Captura de tela inteira e de janela`n- Modo jogo automático`n- Enquadramento para telas esticadas`n- Zoom, sombra do mouse e marcador`n- Aviso na tela (fora do vídeo) quando zoom ou marcador está ligado`n- Atalhos F9 / F10 / F11"
     draft = $false; prerelease = $false
 } | ConvertTo-Json
 try { $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/releases" -Headers $h -Body $body -ContentType "application/json" }
