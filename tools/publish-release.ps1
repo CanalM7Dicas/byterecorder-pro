@@ -17,7 +17,8 @@ $body = @{
     body = "Gravador de tela portátil para Windows 10/11. Baixe o ByteRecorder.exe e execute, sem instalar.`n`n- Captura de tela inteira e de janela`n- Modo jogo automático`n- Enquadramento para telas esticadas`n- Zoom, sombra do mouse e marcador`n- Aviso na tela (fora do vídeo) quando zoom ou marcador está ligado`n- Atalhos F9 / F10 / F11"
     draft = $false; prerelease = $false
 } | ConvertTo-Json
-try { $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/releases" -Headers $h -Body $body -ContentType "application/json" }
+$bytes = [Text.Encoding]::UTF8.GetBytes($body)   # o PowerShell 5.1 enviaria os acentos em outra codificação
+try { $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/releases" -Headers $h -Body $bytes -ContentType "application/json; charset=utf-8" }
 catch { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag" -Headers $h }   # já existe
 "Release: $($rel.html_url)"
 
